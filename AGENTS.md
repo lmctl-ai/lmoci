@@ -9,3 +9,10 @@ Quick facts:
 - Build and test: `bash test-go.sh` (see `durable-memory/build-and-test.md`).
 - CI: `.github/workflows/ci.yml` (push to main; builds per-platform executables).
 - Never commit secrets or credentials.
+
+## Relationships
+
+```repo-map
+repo: lmctl-ai/lmoci
+depends_on: lmctl-ai/lmcloud, lmctl-ai/lmcode-go, lmctl-ai/lmcode-java
+```
