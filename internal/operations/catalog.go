@@ -6,6 +6,8 @@
 // the host layer, which can use reflection against the returned SDK client.
 package operations
 
+//go:generate go run ../../scripts/oci-methods
+
 import (
 	"context"
 	"fmt"
@@ -175,7 +177,8 @@ func Catalog() map[string]Definition {
 			}),
 			Operations: operations(read("ListTopics", "GET"), read("GetTopic", "GET"),
 				read("ListSubscriptions", "GET"), read("GetSubscription", "GET"),
-				write("CreateTopic", "POST"), write("CreateSubscription", "POST")),
+				write("CreateTopic", "POST"), write("CreateSubscription", "POST"),
+				write("GetConfirmSubscription", "GET"), write("GetUnsubscription", "GET")),
 		},
 		"scheduler": {
 			Service: "scheduler", ClientType: reflect.TypeOf(&resourcescheduler.ScheduleClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
@@ -223,10 +226,7 @@ func Describe(service, operation string) (Description, bool) {
 	if !ok {
 		return Description{}, false
 	}
-	meta, listed := d.Operations[operation]
-	if !listed {
-		meta = Operation{Name: operation}
-	}
+	meta := operationPolicy(d, operation)
 	out := Description{Service: d.Service, Operation: operation, HTTPMethod: meta.HTTPMethod, ReadOnly: meta.ReadOnly, RetrySafe: meta.RetrySafe, RequestType: request.String()}
 	for i := 0; i < request.NumField(); i++ {
 		f := request.Field(i)
@@ -266,16 +266,27 @@ func lookupOperation(service, operation string) (operationSpec, bool) {
 	if !ok {
 		return operationSpec{}, false
 	}
-	meta, listed := d.Operations[operation]
-	if !listed {
-		// Generated OCI clients expose the complete operation set, while the
-		// catalog intentionally lists only the stable safety policy. Generated
-		// GET resource reads are safe to discover generically. Mutations keep the
-		// fail-closed default.
-		readOnly := strings.HasPrefix(operation, "Get") || strings.HasPrefix(operation, "List")
-		return operationSpec{request: request, readOnly: readOnly}, true
-	}
+	meta := operationPolicy(d, operation)
 	return operationSpec{request: request, readOnly: meta.ReadOnly}, true
+}
+
+func operationPolicy(d Definition, operation string) Operation {
+	if meta, listed := d.Operations[operation]; listed {
+		return meta
+	}
+	receiver := d.ClientType.Elem().Name()
+	verb := sdkHTTPMethods[receiver+"."+operation]
+	if d.Service == "notifications" {
+		// The public catalog combines two SDK clients with disjoint API methods.
+		verb = sdkHTTPMethods["NotificationControlPlaneClient."+operation]
+		if verb == "" {
+			verb = sdkHTTPMethods["NotificationDataPlaneClient."+operation]
+		}
+	}
+	if verb == "GET" || verb == "HEAD" {
+		return read(operation, verb)
+	}
+	return write(operation, verb)
 }
 
 // New constructs a client by the script-facing service name.

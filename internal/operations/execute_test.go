@@ -321,10 +321,25 @@ func TestBootVolumesIsAReadOnlyList(t *testing.T) {
 	}
 }
 
-func TestUnlistedGetOperationsAreReadOnly(t *testing.T) {
-	spec, ok := lookupOperation("compute", "GetVnicAttachment")
-	if !ok || !spec.readOnly {
-		t.Fatal("generated Get operations must be read-only by default")
+func TestSDKHTTPMethodsAreAuthoritative(t *testing.T) {
+	for _, test := range []struct {
+		service, operation, verb string
+		readOnly                 bool
+	}{
+		{"compute", "GetVnicAttachment", "GET", true},
+		{"compute", "ListImages", "GET", true},
+		{"compute", "ListVnicAttachments", "GET", true},
+		{"network", "GetVnic", "GET", true},
+		{"notifications", "GetUnsubscription", "GET", false},
+		{"notifications", "GetConfirmSubscription", "GET", false},
+		{"compute", "AttachVnic", "POST", false},
+		{"compute", "CreateComputeCapacityReport", "POST", true},
+	} {
+		desc, ok := Describe(test.service, test.operation)
+		spec, found := lookupOperation(test.service, test.operation)
+		if !ok || !found || desc.HTTPMethod != test.verb || desc.ReadOnly != test.readOnly || spec.readOnly != test.readOnly {
+			t.Errorf("%s.%s policy mismatch: %+v", test.service, test.operation, desc)
+		}
 	}
 }
 

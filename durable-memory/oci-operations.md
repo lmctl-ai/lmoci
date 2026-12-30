@@ -27,3 +27,5 @@ The top-level shared cloud host continues to provide offline and loopback modes.
 
 - [OCI SDK configuration file](https://docs.oracle.com/en-us/iaas/Content/API/Concepts/sdkconfig.htm)
 - [OCI Compute SDK methods and retry-token semantics](https://docs.oracle.com/en-us/iaas/tools/go/latest/core/index.html)
+
+The default read policy uses GET and HEAD verbs extracted from the pinned SDK's generated requests. Regenerate the verb table with `go generate ./internal/operations` when updating the SDK. Explicit policy entries protect notification callbacks and allow known read-only POST queries. Unrecognized verbs require mutation opt-in.
