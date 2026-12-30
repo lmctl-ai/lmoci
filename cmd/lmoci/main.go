@@ -41,6 +41,9 @@ func program(out io.Writer) cloudhost.Program {
 			adapter := oci.New(nil)
 			return cloudhost.Config{Provider: "oci", Store: adapter, Queue: adapter, Endpoints: oci.Endpoints()}, nil
 		},
+		Commands: map[string]func([]string, io.Writer) int{
+			"oci": runOCICommand,
+		},
 	}
 }
 
@@ -53,6 +56,7 @@ Usage:
   lmoci [cloud] [--lmcode|--first|--last] FILE ...
   lmoci [cloud] --lmcode-schema [--json]
   lmoci [cloud] --lmcode-signatures [--without-std]
+  lmoci oci --help
   lmoci --notices | --version | -V | --help | -h
 
 Dry runs come from the caller's invocation manifest (lmscript --dry-run).
@@ -60,8 +64,8 @@ Dry runs come from the caller's invocation manifest (lmscript --dry-run).
 Endpoints (validated; plain http only for loopback; see lmcloud design 02 §3.3):
   set_endpoint(service|"all", url) > LMCLOUD_<SVC>_ENDPOINT > LMOCI_<SVC>_ENDPOINT >
   LMCLOUD_ENDPOINT > LMOCI_ENDPOINT > OCI_OBJECT_STORAGE_ENDPOINT / OCI_QUEUE_ENDPOINT > OCI_ENDPOINT
-  No endpoint: offline in-process fake. LMOCI_LIVE=1 or a non-loopback endpoint:
-  not supported yet (live OCI credential chain / ~/.oci/config is a TODO).
+  The shared cloud host uses the offline fake or loopback simulator.
+  Use lmoci oci for live OCI with API-key profiles.
 
 Simulator credentials and scope (loopback endpoints only):
   LMOCI_SIM_KEY_ID            keyId <tenancy>/<user>/<fingerprint> (default: synthetic open-mode id)
@@ -86,7 +90,7 @@ func printNotices(w io.Writer) {
    License: MIT
    Copyright (c) lmctl-ai
 
-3. github.com/oracle/oci-go-sdk/v65 (request signing only)
+3. github.com/oracle/oci-go-sdk/v65
    License: Universal Permissive License (UPL) 1.0 or Apache License 2.0
    Copyright (c) Oracle and/or its affiliates.`)
 }

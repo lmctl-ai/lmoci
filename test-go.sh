@@ -108,6 +108,19 @@ assert(r_real.ok && r_real.result.prov == "oci" && r_real.result.created && r_re
 echo "==> [7b/9] Dry-run proof: lmscript --dry-run makes zero mutating OCI requests (HTTP spy)"
 python3 scripts/test-dry-spy.py "$LMSCRIPT_BIN" "$BIN" "$ROOT/schema/lmcloud.dsl.json"
 
+echo "==> [7c/9] Checking the generic OCI operation host through lmscript"
+cmp <("$BIN" oci --lmcode-schema --json) "$ROOT/schema/oci-operations.dsl.json"
+diff -u <("$LMSCRIPT_BIN" --lmcode-signatures "$ROOT/schema/oci-operations.dsl.json") <("$BIN" oci --lmcode-signatures)
+"$LMSCRIPT_BIN" -e '
+s = load_schema(schema="schema/oci-operations.dsl.json");
+p = _lmcode_ s;
+  let result = oci.call("compute", "ListInstances", "{\"CompartmentId\":\"offline\"}", "{}");
+  lmcode_return_put("result", result);
+end _lmcode_
+r = run_lmcode(p, {command:["./bin/lmoci", "oci", "--dry-run", "--lmcode", "$DSLFILE"]});
+assert(r.ok && json_parse(r.result.result).dry_run == true, "generic OCI dry-run smoke failed");
+'
+
 echo "==> [8/9] Running go vet ./... and go test -race -count=3 ./..."
 go vet ./...
 go test -race -count=3 ./...

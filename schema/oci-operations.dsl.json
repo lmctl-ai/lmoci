@@ -1,0 +1,1 @@
+{"dsl.schema":2,"name":"lmoci_oci_operations","functions":{},"types":{"Cloud":{"methods":{"call":[{"params":["string","string","string","string"],"returns":"string"}]}}},"context":{"oci":"Cloud"},"result":{"type":"Json","nullable":true}}

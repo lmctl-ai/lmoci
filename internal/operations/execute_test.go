@@ -1,0 +1,190 @@
+// SPDX-License-Identifier: MIT
+
+package operations
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/rsa"
+	"crypto/x509"
+	"encoding/pem"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/oracle/oci-go-sdk/v65/common"
+	"github.com/oracle/oci-go-sdk/v65/core"
+)
+
+type scriptedCompute struct {
+	pages  []string
+	tokens []string
+}
+
+func (c *scriptedCompute) ListInstances(_ context.Context, request core.ListInstancesRequest) (core.ListInstancesResponse, error) {
+	if request.CompartmentId == nil || *request.CompartmentId != "test-compartment" {
+		return core.ListInstancesResponse{}, fmt.Errorf("missing compartment")
+	}
+	page := ""
+	if request.Page != nil {
+		page = *request.Page
+	}
+	c.pages = append(c.pages, page)
+	response := core.ListInstancesResponse{Items: []core.Instance{{Id: common.String("fixture-" + page)}}}
+	if page == "" {
+		response.OpcNextPage = common.String("second")
+	}
+	return response, nil
+}
+
+func (c *scriptedCompute) LaunchInstance(_ context.Context, request core.LaunchInstanceRequest) (core.LaunchInstanceResponse, error) {
+	c.tokens = append(c.tokens, *request.OpcRetryToken)
+	if _, ok := request.SourceDetails.(core.InstanceSourceViaImageDetails); !ok {
+		return core.LaunchInstanceResponse{}, fmt.Errorf("missing typed image source")
+	}
+	if len(c.tokens) == 1 {
+		return core.LaunchInstanceResponse{}, mockCapacity{}
+	}
+	return core.LaunchInstanceResponse{Instance: core.Instance{Id: common.String("fixture")}}, nil
+}
+
+type mockCapacity struct{}
+
+func (mockCapacity) Error() string           { return "this internal detail must never be serialized" }
+func (mockCapacity) GetHTTPStatusCode() int  { return 500 }
+func (mockCapacity) GetMessage() string      { return "Out of host capacity" }
+func (mockCapacity) GetCode() string         { return "InternalError" }
+func (mockCapacity) GetOpcRequestID() string { return "fixture-request" }
+
+const listParams = `{"CompartmentId":"test-compartment"}`
+const launchParams = `{"LaunchInstanceDetails":{"availabilityDomain":"fixture-ad","compartmentId":"test-compartment","sourceDetails":{"sourceType":"image","imageId":"fixture-image"}}}`
+
+func TestDryRunAndMutationGate(t *testing.T) {
+	e := executor{connect: func(string, common.ConfigurationProvider) (any, error) {
+		t.Fatal("plan and rejected calls must never create a client")
+		return nil, nil
+	}}
+	for _, test := range []struct {
+		name, params, options, code string
+		live, allow, dry            bool
+	}{
+		{"LaunchInstance", launchParams, "{}", "", false, false, true},
+		{"LaunchInstance", launchParams, `{"dry_run":true}`, "", true, true, false},
+		{"LaunchInstance", launchParams, "{}", "mutation_opt_in_required", true, false, false},
+		{"LaunchInstance", launchParams, "{}", "retry_token_required", true, true, false},
+		{"LaunchInstance", `{"OpcRetryToken":"bypass"}`, "{}", "invalid_params", true, true, true},
+		{"ListInstances", listParams, "{}", "live_required", false, false, false},
+		{"InstanceAction", `{"InstanceId":"fixture","Action":"STOP"}`, "{}", "mutation_opt_in_required", true, false, false},
+		{"SetRegion", "{}", "{}", "unknown_operation", true, true, false},
+	} {
+		got := e.execute(context.Background(), test.live, test.allow, test.dry, "compute", test.name, test.params, test.options)
+		if test.code == "" {
+			if !got.OK || !got.DryRun {
+				t.Fatalf("expected dry run: %+v", got)
+			}
+		} else if got.Error == nil || got.Error.Code != test.code {
+			t.Fatalf("%s expected %s: %+v", test.name, test.code, got)
+		}
+	}
+}
+
+func TestListPagesAndStableCapacityRetry(t *testing.T) {
+	client := &scriptedCompute{}
+	e := executor{getenv: func(string) string { return "" },
+		connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil }}
+	run := func(op, params, opts string) result {
+		return e.execute(context.Background(), true, true, false, "compute", op, params, opts)
+	}
+	list := run("ListInstances", listParams, `{"all_pages":true}`)
+	if !list.OK || len(client.pages) != 2 || client.pages[1] != "second" || len(list.Data.([]any)) != 2 {
+		t.Fatalf("pagination failed: %+v, pages %v", list, client.pages)
+	}
+	first := run("LaunchInstance", launchParams, `{"retry_token":"stable-test","capacity_retries":0}`)
+	if first.Error == nil || first.Error.Code != "out_of_host_capacity" {
+		t.Fatalf("capacity classification failed: %+v", first)
+	}
+	client.tokens = nil
+	out := run("LaunchInstance", launchParams, `{"retry_token":"stable-test","capacity_retries":1}`)
+	if !out.OK || len(client.tokens) != 2 || client.tokens[0] != "stable-test" || client.tokens[0] != client.tokens[1] {
+		t.Fatalf("retry failed: %+v, tokens %v", out, client.tokens)
+	}
+}
+
+func TestNamedProfile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(path, []byte("[DEFAULT]\nregion=us-ashburn-1\n[FIXTURE]\nregion=us-phoenix-1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"OCI_CONFIG_FILE": path}
+	for _, tc := range []struct{ profile, region string }{{"", "us-ashburn-1"}, {"FIXTURE", "us-phoenix-1"}} {
+		env["OCI_CLI_PROFILE"] = tc.profile
+		provider, err := profile(func(k string) string { return env[k] })
+		if err != nil {
+			t.Fatal(err)
+		}
+		if region, err := provider.Region(); err != nil || region != tc.region {
+			t.Fatalf("profile %q resolved %q: %v", tc.profile, region, err)
+		}
+	}
+}
+
+func TestCatalogEntriesAreSDKOperations(t *testing.T) {
+	for service, definition := range Catalog() {
+		for operation := range definition.Operations {
+			if _, ok := RequestType(service, operation); !ok {
+				t.Errorf("%s.%s lacks a matching SDK operation", service, operation)
+			}
+		}
+	}
+}
+
+func TestSDKSignsReadOnlyRequestFromProfile(t *testing.T) {
+	dir := t.TempDir()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyPath := filepath.Join(dir, "fixture.pem")
+	keyData := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := os.WriteFile(keyPath, keyData, 0600); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(dir, "config")
+	config := "[FIXTURE]\nregion=us-ashburn-1\ntenancy=test-tenancy\nuser=test-user\nfingerprint=test-fingerprint\nkey_file=" + keyPath + "\n"
+	if err := os.WriteFile(configPath, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/20160918/instances" || r.URL.Query().Get("compartmentId") != "test-compartment" ||
+			!strings.Contains(r.Header.Get("Authorization"), "test-tenancy/test-user/test-fingerprint") {
+			t.Error("unexpected SDK method, request shape or signer")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[{"id":"fixture","lifecycleState":"RUNNING"}]`))
+	}))
+	defer server.Close()
+
+	env := map[string]string{"OCI_CONFIG_FILE": configPath, "OCI_CLI_PROFILE": "FIXTURE"}
+	e := executor{
+		getenv: func(k string) string { return env[k] },
+		connect: func(service string, provider common.ConfigurationProvider) (any, error) {
+			client, err := newClient(service, provider)
+			if err != nil {
+				return nil, err
+			}
+			compute := client.(*core.ComputeClient)
+			compute.Host = server.URL
+			return compute, nil
+		},
+	}
+	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
+	if !out.OK || len(out.Data.([]any)) != 1 {
+		t.Fatalf("loopback SDK request failed: %+v, error %+v", out, out.Error)
+	}
+}
