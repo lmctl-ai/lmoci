@@ -305,9 +305,19 @@ func classifyError(ctx context.Context, err error) result {
 		return reject("request_interrupted")
 	}
 	out := reject("oci_request_failed")
+	if errors.Is(err, context.DeadlineExceeded) {
+		out.Error.Code = "request_timeout"
+	}
+	var transport net.Error
+	if errors.As(err, &transport) && transport.Timeout() {
+		out.Error.Code = "request_timeout"
+	}
 	var service common.ServiceError
 	if errors.As(err, &service) {
 		out.Error.Status = service.GetHTTPStatusCode()
+		if service.GetHTTPStatusCode() == 401 {
+			out.Error.Code = "authentication_failed_after_retries"
+		}
 		if identifierPattern.MatchString(service.GetCode()) {
 			out.Error.ProviderCode = service.GetCode()
 		}

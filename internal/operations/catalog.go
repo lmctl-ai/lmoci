@@ -170,7 +170,7 @@ func Catalog() map[string]Definition {
 				c, e := resourcescheduler.NewScheduleClientWithConfigurationProvider(p)
 				return &c, e
 			}),
-			Operations: operations(read("ListSchedules", "GET"), read("GetSchedule", "GET"), read("GetWorkRequest", "GET"), read("ListWorkRequests", "GET"), read("ListWorkRequestErrors", "GET"), read("ListWorkRequestLogs", "GET"), write("CreateSchedule", "POST"), write("UpdateSchedule", "PUT"), write("DeleteSchedule", "DELETE")),
+			Operations: operations(read("ListResourceTypes", "GET"), read("ListSchedules", "GET"), read("GetSchedule", "GET"), read("GetWorkRequest", "GET"), read("ListWorkRequests", "GET"), read("ListWorkRequestErrors", "GET"), read("ListWorkRequestLogs", "GET"), write("CreateSchedule", "POST"), write("UpdateSchedule", "PUT"), write("DeleteSchedule", "DELETE")),
 		},
 	}
 }

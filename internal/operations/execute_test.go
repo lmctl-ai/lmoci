@@ -82,6 +82,13 @@ func (e mockServiceError) GetMessage() string      { return "transient auth" }
 func (e mockServiceError) GetCode() string         { return e.code }
 func (e mockServiceError) GetOpcRequestID() string { return "fixture-auth-retry" }
 
+type mockAuthExhausted struct{ attempts int }
+
+func (m *mockAuthExhausted) ListInstances(_ context.Context, _ core.ListInstancesRequest) (core.ListInstancesResponse, error) {
+	m.attempts++
+	return core.ListInstancesResponse{}, mockServiceError{status: 401, code: "NotAuthenticated"}
+}
+
 const listParams = `{"CompartmentId":"test-compartment"}`
 const launchParams = `{"LaunchInstanceDetails":{"availabilityDomain":"fixture-ad","compartmentId":"test-compartment","sourceDetails":{"sourceType":"image","imageId":"fixture-image"}}}`
 
@@ -142,6 +149,15 @@ func TestReadRetriesTransient401(t *testing.T) {
 	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
 	if !out.OK || client.attempts != 3 {
 		t.Fatalf("read did not retry bounded transient 401: attempts=%d result=%+v", client.attempts, out)
+	}
+}
+
+func TestRead401ExhaustionIsClearAndBounded(t *testing.T) {
+	client := &mockAuthExhausted{}
+	e := executor{getenv: func(string) string { return "" }, connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil }}
+	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
+	if out.Error == nil || out.Error.Code != "authentication_failed_after_retries" || client.attempts != 6 {
+		t.Fatalf("expected bounded clear auth failure: attempts=%d result=%+v", client.attempts, out)
 	}
 }
 
