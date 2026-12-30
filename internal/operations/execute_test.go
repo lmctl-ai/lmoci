@@ -321,6 +321,39 @@ func TestBootVolumesIsAReadOnlyList(t *testing.T) {
 	}
 }
 
+func TestUnlistedGetOperationsAreReadOnly(t *testing.T) {
+	spec, ok := lookupOperation("compute", "GetVnicAttachment")
+	if !ok || !spec.readOnly {
+		t.Fatal("generated Get operations must be read-only by default")
+	}
+}
+
+func TestUnsafe401IsNotReportedAsAfterRetries(t *testing.T) {
+	// A mutation is rejected before a client call unless explicitly allowed.
+	e := executor{getenv: func(string) string { return "" }, connect: func(string, common.ConfigurationProvider) (any, error) {
+		return &unsafe401Client{}, nil
+	}}
+	out := e.execute(context.Background(), true, true, false, "compute", "TerminateInstance", `{"InstanceId":"fixture"}`, "{}")
+	if out.Error == nil || out.Error.Code != "authentication_failed" {
+		t.Fatalf("unsafe 401 should be a single authentication failure: %+v", out.Error)
+	}
+}
+
+type unsafe401Client struct{}
+
+func (unsafe401Client) TerminateInstance(context.Context, core.TerminateInstanceRequest) (core.TerminateInstanceResponse, error) {
+	return core.TerminateInstanceResponse{}, mockServiceError{status: 401, code: "NotAuthenticated"}
+}
+
+func TestOuterDeadlineIsTimeout(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out := classifyError(ctx, context.DeadlineExceeded, true)
+	if out.Error == nil || out.Error.Code != "request_timeout" {
+		t.Fatalf("expired outer deadline should be request_timeout: %+v", out.Error)
+	}
+}
+
 func TestLimitsIncreaseReadOnlyCatalog(t *testing.T) {
 	for _, operation := range []string{"ListLimitsIncreaseRequests", "GetLimitsIncreaseRequest", "ListLimitsIncreaseItemRequests", "GetLimitsIncreaseItemRequest"} {
 		spec, ok := lookupOperation("limitsincrease", operation)

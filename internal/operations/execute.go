@@ -182,9 +182,10 @@ type invocation struct {
 	request   reflect.Value
 	readOnly  bool
 	pause     func(context.Context, time.Duration) error
+	retries   int
 }
 
-func (i invocation) run(ctx context.Context, client any, opts settings) result {
+func (i *invocation) run(ctx context.Context, client any, opts settings) result {
 	client, ok := operationClient(client, i.operation)
 	if !ok {
 		return reject("oci_client_unavailable")
@@ -200,7 +201,7 @@ func (i invocation) run(ctx context.Context, client any, opts settings) result {
 	for page := 0; page < 1000; page++ {
 		response, err := i.send(ctx, method, opts)
 		if err != nil {
-			return classifyError(ctx, err)
+			return classifyError(ctx, err, i.retries > 0)
 		}
 		out := unpack(response)
 		if !out.OK || !opts.AllPages {
@@ -255,7 +256,7 @@ func pageItems(data any) ([]any, bool) {
 	return items, ok
 }
 
-func (i invocation) send(ctx context.Context, method reflect.Value, opts settings) (reflect.Value, error) {
+func (i *invocation) send(ctx context.Context, method reflect.Value, opts settings) (reflect.Value, error) {
 	args := []reflect.Value{reflect.ValueOf(ctx)}
 	if method.Type().NumIn() == 2 {
 		args = append(args, i.request)
@@ -265,6 +266,9 @@ func (i invocation) send(ctx context.Context, method reflect.Value, opts setting
 		wait = pause
 	}
 	for attempt := 0; ; attempt++ {
+		if attempt > 0 {
+			i.retries++
+		}
 		attemptCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		callArgs := append([]reflect.Value{reflect.ValueOf(attemptCtx)}, args[1:]...)
 		values := method.Call(callArgs)
@@ -310,8 +314,11 @@ func capacity(err error) bool {
 	return code == "outofhostcapacity" || strings.Contains(message, "out of host capacity")
 }
 
-func classifyError(ctx context.Context, err error) result {
+func classifyError(ctx context.Context, err error, retried bool) result {
 	var service common.ServiceError
+	if ctx.Err() == context.DeadlineExceeded {
+		return reject("request_timeout")
+	}
 	if ctx.Err() != nil && !(errors.As(err, &service) && service.GetHTTPStatusCode() == 401) {
 		return reject("request_interrupted")
 	}
@@ -326,7 +333,11 @@ func classifyError(ctx context.Context, err error) result {
 	if errors.As(err, &service) {
 		out.Error.Status = service.GetHTTPStatusCode()
 		if service.GetHTTPStatusCode() == 401 {
-			out.Error.Code = "authentication_failed_after_retries"
+			if retried {
+				out.Error.Code = "authentication_failed_after_retries"
+			} else {
+				out.Error.Code = "authentication_failed"
+			}
 		}
 		if identifierPattern.MatchString(service.GetCode()) {
 			out.Error.ProviderCode = service.GetCode()

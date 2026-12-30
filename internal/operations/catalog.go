@@ -267,7 +267,15 @@ func lookupOperation(service, operation string) (operationSpec, bool) {
 		return operationSpec{}, false
 	}
 	meta, listed := d.Operations[operation]
-	return operationSpec{request: request, readOnly: listed && meta.ReadOnly}, true
+	if !listed {
+		// Generated OCI clients expose the complete operation set, while the
+		// catalog intentionally lists only the stable safety policy. Generated
+		// GET resource reads are safe to discover generically. Mutations keep the
+		// fail-closed default.
+		readOnly := strings.HasPrefix(operation, "Get") || strings.HasPrefix(operation, "List")
+		return operationSpec{request: request, readOnly: readOnly}, true
+	}
+	return operationSpec{request: request, readOnly: meta.ReadOnly}, true
 }
 
 // New constructs a client by the script-facing service name.
