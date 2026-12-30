@@ -98,7 +98,7 @@ func Catalog() map[string]Definition {
 				c, e := core.NewBlockstorageClientWithConfigurationProvider(p)
 				return &c, e
 			}),
-			Operations: operations(read("ListVolumes", "GET"), read("GetVolume", "GET"), read("ListBootVolumeBackups", "GET"), read("GetBootVolumeBackup", "GET"), read("ListVolumeBackups", "GET"), read("GetVolumeBackup", "GET")),
+			Operations: operations(read("ListBootVolumes", "GET"), read("GetBootVolume", "GET"), read("ListVolumes", "GET"), read("GetVolume", "GET"), read("ListBootVolumeBackups", "GET"), read("GetBootVolumeBackup", "GET"), read("ListVolumeBackups", "GET"), read("GetVolumeBackup", "GET")),
 		},
 		"network": {
 			Service: "network", ClientType: reflect.TypeOf(&core.VirtualNetworkClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {

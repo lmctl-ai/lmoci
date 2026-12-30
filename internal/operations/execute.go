@@ -7,6 +7,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net"
 	"os"
 	"path/filepath"
@@ -55,6 +56,7 @@ func reject(code string) result { return result{Error: &failure{Code: code}} }
 type executor struct {
 	getenv  func(string) string
 	connect func(service string, provider common.ConfigurationProvider) (any, error)
+	pause   func(context.Context, time.Duration) error
 }
 
 // Execute returns a JSON result. SDK error texts and credential details never
@@ -138,10 +140,10 @@ func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, s
 	// Bound each network attempt independently so a slow OCI endpoint cannot
 	// consume the whole retry budget. The outer deadline covers the complete
 	// operation, including bounded 401 and transport retries.
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute+time.Duration(waitTimeout(opts.Wait))*time.Second)
-	defer cancel()
-	call := invocation{operation: operation, request: request, readOnly: op.readOnly}
-	out := call.run(ctx, client, opts)
+	requestContext, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	call := invocation{operation: operation, request: request, readOnly: op.readOnly, pause: e.pause}
+	out := call.run(requestContext, client, opts)
+	cancel()
 	if !out.OK || waiter == nil {
 		return out
 	}
@@ -153,13 +155,6 @@ func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, s
 		waited.Data, waited.WorkID = out.Data, out.WorkID
 	}
 	return waited
-}
-
-func waitTimeout(w *wait) int {
-	if w == nil {
-		return 0
-	}
-	return w.Timeout
 }
 
 func profile(getenv func(string) string) (common.ConfigurationProvider, error) {
@@ -186,6 +181,7 @@ type invocation struct {
 	operation string
 	request   reflect.Value
 	readOnly  bool
+	pause     func(context.Context, time.Duration) error
 }
 
 func (i invocation) run(ctx context.Context, client any, opts settings) result {
@@ -264,6 +260,10 @@ func (i invocation) send(ctx context.Context, method reflect.Value, opts setting
 	if method.Type().NumIn() == 2 {
 		args = append(args, i.request)
 	}
+	wait := i.pause
+	if wait == nil {
+		wait = pause
+	}
 	for attempt := 0; ; attempt++ {
 		attemptCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 		callArgs := append([]reflect.Value{reflect.ValueOf(attemptCtx)}, args[1:]...)
@@ -274,18 +274,28 @@ func (i invocation) send(ctx context.Context, method reflect.Value, opts setting
 		}
 		err := values[1].Interface().(error)
 		isCapacity := capacity(err)
+		var service common.ServiceError
+		isServiceError := errors.As(err, &service)
+		unauthorized := isServiceError && service.GetHTTPStatusCode() == 401
 		retry := isCapacity && attempt < opts.CapacityRetries && opts.RetryToken != ""
 		if !isCapacity && attempt < 5 && (i.readOnly || opts.RetryToken != "") {
-			var service common.ServiceError
 			var transport net.Error
-			retry = errors.As(err, &service) && (service.GetHTTPStatusCode() == 401 || service.GetHTTPStatusCode() == 429 || service.GetHTTPStatusCode() >= 500)
-			retry = retry || (ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded)))
+			retry = isServiceError && (unauthorized || service.GetHTTPStatusCode() == 429 || service.GetHTTPStatusCode() >= 500)
+			retry = retry || (ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)))
 		}
 		if !retry {
 			return reflect.Value{}, err
 		}
-		if err := pause(ctx, time.Second<<attempt); err != nil {
-			return reflect.Value{}, err
+		backoff := time.Second << attempt
+		if unauthorized {
+			// Allow time for a newly registered IAM key to propagate.
+			backoff = [...]time.Duration{1, 3, 10, 30, 60}[attempt] * time.Second
+		}
+		if pauseErr := wait(ctx, backoff); pauseErr != nil {
+			if unauthorized {
+				return reflect.Value{}, err
+			}
+			return reflect.Value{}, pauseErr
 		}
 	}
 }
@@ -301,7 +311,8 @@ func capacity(err error) bool {
 }
 
 func classifyError(ctx context.Context, err error) result {
-	if ctx.Err() != nil {
+	var service common.ServiceError
+	if ctx.Err() != nil && !(errors.As(err, &service) && service.GetHTTPStatusCode() == 401) {
 		return reject("request_interrupted")
 	}
 	out := reject("oci_request_failed")
@@ -312,7 +323,6 @@ func classifyError(ctx context.Context, err error) result {
 	if errors.As(err, &transport) && transport.Timeout() {
 		out.Error.Code = "request_timeout"
 	}
-	var service common.ServiceError
 	if errors.As(err, &service) {
 		out.Error.Status = service.GetHTTPStatusCode()
 		if service.GetHTTPStatusCode() == 401 {

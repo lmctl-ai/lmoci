@@ -9,12 +9,14 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
@@ -154,10 +156,13 @@ func TestReadRetriesTransient401(t *testing.T) {
 
 func TestRead401ExhaustionIsClearAndBounded(t *testing.T) {
 	client := &mockAuthExhausted{}
-	e := executor{getenv: func(string) string { return "" }, connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil }}
+	var total time.Duration
+	e := executor{getenv: func(string) string { return "" },
+		connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil },
+		pause:   func(_ context.Context, delay time.Duration) error { total += delay; return nil }}
 	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
-	if out.Error == nil || out.Error.Code != "authentication_failed_after_retries" || client.attempts != 6 {
-		t.Fatalf("expected bounded clear auth failure: attempts=%d result=%+v", client.attempts, out)
+	if out.Error == nil || out.Error.Code != "authentication_failed_after_retries" || client.attempts != 6 || total != 104*time.Second {
+		t.Fatalf("expected bounded clear auth failure: attempts=%d delay=%s result=%+v", client.attempts, total, out)
 	}
 }
 
@@ -271,5 +276,47 @@ func TestObservabilityPolicy(t *testing.T) {
 	}
 	if sample, ok := lookupOperation("monitoring", "SummarizeMetricsData"); !ok || !sample.readOnly {
 		t.Fatal("metric queries must be available for read-only calls")
+	}
+}
+
+type dropClient struct {
+	tokens  []string
+	deletes int
+	bounded bool
+}
+
+func (c *dropClient) LaunchInstance(ctx context.Context, r core.LaunchInstanceRequest) (core.LaunchInstanceResponse, error) {
+	deadline, exists := ctx.Deadline()
+	c.bounded = exists && time.Until(deadline) <= 20*time.Second
+	c.tokens = append(c.tokens, *r.OpcRetryToken)
+	if len(c.tokens) == 1 {
+		return core.LaunchInstanceResponse{}, io.ErrUnexpectedEOF
+	}
+	return core.LaunchInstanceResponse{}, nil
+}
+
+func (c *dropClient) TerminateInstance(_ context.Context, _ core.TerminateInstanceRequest) (core.TerminateInstanceResponse, error) {
+	c.deletes++
+	return core.TerminateInstanceResponse{}, io.ErrUnexpectedEOF
+}
+
+func TestDroppedConnectionOnlyRetriesWithToken(t *testing.T) {
+	client := &dropClient{}
+	e := executor{getenv: func(string) string { return "" },
+		connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil }}
+	out := e.execute(context.Background(), true, true, false, "compute", "LaunchInstance", launchParams, `{"retry_token":"same-token"}`)
+	if !out.OK || len(client.tokens) != 2 || client.tokens[0] != client.tokens[1] || !client.bounded {
+		t.Fatalf("launch did not reuse its token across dropped connection: %+v", out.Error)
+	}
+	out = e.execute(context.Background(), true, true, false, "compute", "TerminateInstance", `{"InstanceId":"fixture"}`, "{}")
+	if out.OK || client.deletes != 1 {
+		t.Fatalf("unsafe termination must never retry: attempts %d", client.deletes)
+	}
+}
+
+func TestBootVolumesIsAReadOnlyList(t *testing.T) {
+	spec, ok := lookupOperation("blockstorage", "ListBootVolumes")
+	if !ok || !spec.readOnly {
+		t.Fatal("boot volumes must be visible to the read-only storage guard")
 	}
 }
