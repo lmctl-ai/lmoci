@@ -93,6 +93,13 @@ func Catalog() map[string]Definition {
 				read("CreateComputeCapacityReport", "POST"), write("LaunchInstance", "POST"), write("InstanceAction", "POST"), write("TerminateInstance", "DELETE"),
 			),
 		},
+		"blockstorage": {
+			Service: "blockstorage", ClientType: reflect.TypeOf(&core.BlockstorageClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
+				c, e := core.NewBlockstorageClientWithConfigurationProvider(p)
+				return &c, e
+			}),
+			Operations: operations(read("ListVolumes", "GET"), read("GetVolume", "GET"), read("ListBootVolumeBackups", "GET"), read("GetBootVolumeBackup", "GET"), read("ListVolumeBackups", "GET"), read("GetVolumeBackup", "GET")),
+		},
 		"network": {
 			Service: "network", ClientType: reflect.TypeOf(&core.VirtualNetworkClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
 				c, e := core.NewVirtualNetworkClientWithConfigurationProvider(p)
@@ -113,7 +120,7 @@ func Catalog() map[string]Definition {
 				c, e := identity.NewIdentityClientWithConfigurationProvider(p)
 				return &c, e
 			}),
-			Operations: operations(read("GetTenancy", "GET"), read("GetCompartment", "GET"), read("ListAvailabilityDomains", "GET"), read("ListRegions", "GET"), read("ListCompartments", "GET"), read("ListRegionSubscriptions", "GET")),
+			Operations: operations(read("GetTenancy", "GET"), read("GetCompartment", "GET"), read("GetPolicy", "GET"), read("GetDynamicGroup", "GET"), read("GetTagNamespace", "GET"), read("ListAvailabilityDomains", "GET"), read("ListRegions", "GET"), read("ListCompartments", "GET"), read("ListPolicies", "GET"), read("ListDynamicGroups", "GET"), read("ListTagNamespaces", "GET"), read("ListTags", "GET"), read("ListRegionSubscriptions", "GET")),
 		},
 		"limits": {
 			Service: "limits", ClientType: reflect.TypeOf(&limits.LimitsClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {

@@ -9,14 +9,18 @@ cd "$ROOT"
 unset LMOCI_LIVE LMCLOUD_ENDPOINT LMCLOUD_STORAGE_ENDPOINT LMCLOUD_QUEUE_ENDPOINT \
   LMOCI_ENDPOINT LMOCI_STORAGE_ENDPOINT LMOCI_QUEUE_ENDPOINT OCI_ENDPOINT OCI_OBJECT_STORAGE_ENDPOINT OCI_QUEUE_ENDPOINT
 
-LMSCRIPT_BIN="${LMSCRIPT_BIN:-/home/ubuntu/lmctl-mono/lmscript/bin/lmscript}"
-LMCLOUD_DIR="${LMCLOUD_DIR:-/home/ubuntu/cloud/lmcloud}"
-SIM_SH="${SIM_SH:-${LMCLOUD_DIR:-/home/ubuntu/cloud/lmcloud}/scripts/sim.sh}"
-export LMCLOUD_SIM_DIR="${LMCLOUD_SIM_DIR:-/home/ubuntu/cloud/lmcloud-sims/.cache/sims}"
+GO_BIN="${GO_BIN:-$(command -v go || true)}"
+LMSCRIPT_BIN="${LMSCRIPT_BIN:-$(command -v lmscript || true)}"
+LMCLOUD_DIR="${LMCLOUD_DIR:-$ROOT/../lmcloud}"
+SIM_SH="${SIM_SH:-$LMCLOUD_DIR/scripts/sim.sh}"
+export LMCLOUD_SIM_DIR="${LMCLOUD_SIM_DIR:-$ROOT/.cache/sims}"
+
+[ -n "$GO_BIN" ] || { echo "go not found; install Go 1.26.10+ and put its bin directory on PATH, or set GO_BIN=/path/to/go" >&2; exit 2; }
+[ -x "$LMSCRIPT_BIN" ] || { echo "lmscript not found; install lmctl and put lmscript on PATH, or set LMSCRIPT_BIN=/path/to/lmscript" >&2; exit 2; }
 
 echo "==> [1/9] Building Go host bin/lmoci (CGO_ENABLED=0 -trimpath)"
 mkdir -p bin
-CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o bin/lmoci ./cmd/lmoci
+CGO_ENABLED=0 "$GO_BIN" build -trimpath -ldflags "-s -w" -o bin/lmoci ./cmd/lmoci
 BIN="$ROOT/bin/lmoci"
 
 if [[ "$(uname -s)" == "Linux" ]]; then
@@ -122,8 +126,8 @@ assert(r.ok && json_parse(r.result.result).dry_run == true, "generic OCI dry-run
 '
 
 echo "==> [8/9] Running go vet ./... and go test -race -count=3 ./..."
-go vet ./...
-go test -race -count=3 ./...
+"$GO_BIN" vet ./...
+"$GO_BIN" test -race -count=3 ./...
 
 if [[ -x "$SIM_SH" && -x "$LMCLOUD_DIR/tests/run-conformance.sh" ]]; then
   echo "==> [9/9] Running lmcloud object-storage + queue conformance against ocisim"

@@ -135,7 +135,10 @@ func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, s
 	if err != nil {
 		return reject("oci_client_unavailable")
 	}
-	ctx, cancel := context.WithTimeout(ctx, time.Minute+time.Duration(waitTimeout(opts.Wait))*time.Second)
+	// Bound each network attempt independently so a slow OCI endpoint cannot
+	// consume the whole retry budget. The outer deadline covers the complete
+	// operation, including bounded 401 and transport retries.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Minute+time.Duration(waitTimeout(opts.Wait))*time.Second)
 	defer cancel()
 	call := invocation{operation: operation, request: request, readOnly: op.readOnly}
 	out := call.run(ctx, client, opts)
@@ -262,18 +265,21 @@ func (i invocation) send(ctx context.Context, method reflect.Value, opts setting
 		args = append(args, i.request)
 	}
 	for attempt := 0; ; attempt++ {
-		values := method.Call(args)
+		attemptCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		callArgs := append([]reflect.Value{reflect.ValueOf(attemptCtx)}, args[1:]...)
+		values := method.Call(callArgs)
+		cancel()
 		if values[1].IsNil() {
 			return values[0], nil
 		}
 		err := values[1].Interface().(error)
 		isCapacity := capacity(err)
 		retry := isCapacity && attempt < opts.CapacityRetries && opts.RetryToken != ""
-		if !isCapacity && attempt < 2 && (i.readOnly || opts.RetryToken != "") {
+		if !isCapacity && attempt < 5 && (i.readOnly || opts.RetryToken != "") {
 			var service common.ServiceError
 			var transport net.Error
-			retry = errors.As(err, &service) && (service.GetHTTPStatusCode() == 429 || service.GetHTTPStatusCode() >= 500)
-			retry = retry || (ctx.Err() == nil && errors.As(err, &transport) && transport.Timeout())
+			retry = errors.As(err, &service) && (service.GetHTTPStatusCode() == 401 || service.GetHTTPStatusCode() == 429 || service.GetHTTPStatusCode() >= 500)
+			retry = retry || (ctx.Err() == nil && (errors.As(err, &transport) || errors.Is(err, context.DeadlineExceeded)))
 		}
 		if !retry {
 			return reflect.Value{}, err

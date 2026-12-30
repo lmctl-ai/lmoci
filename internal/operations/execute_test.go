@@ -61,6 +61,27 @@ func (mockCapacity) GetMessage() string      { return "Out of host capacity" }
 func (mockCapacity) GetCode() string         { return "InternalError" }
 func (mockCapacity) GetOpcRequestID() string { return "fixture-request" }
 
+type mockAuth struct{ attempts int }
+
+func (m *mockAuth) ListInstances(_ context.Context, _ core.ListInstancesRequest) (core.ListInstancesResponse, error) {
+	m.attempts++
+	if m.attempts < 3 {
+		return core.ListInstancesResponse{}, mockServiceError{status: 401, code: "NotAuthenticated"}
+	}
+	return core.ListInstancesResponse{Items: []core.Instance{{Id: common.String("after-auth-retry")}}}, nil
+}
+
+type mockServiceError struct {
+	status int
+	code   string
+}
+
+func (e mockServiceError) Error() string           { return e.code }
+func (e mockServiceError) GetHTTPStatusCode() int  { return e.status }
+func (e mockServiceError) GetMessage() string      { return "transient auth" }
+func (e mockServiceError) GetCode() string         { return e.code }
+func (e mockServiceError) GetOpcRequestID() string { return "fixture-auth-retry" }
+
 const listParams = `{"CompartmentId":"test-compartment"}`
 const launchParams = `{"LaunchInstanceDetails":{"availabilityDomain":"fixture-ad","compartmentId":"test-compartment","sourceDetails":{"sourceType":"image","imageId":"fixture-image"}}}`
 
@@ -112,6 +133,15 @@ func TestListPagesAndStableCapacityRetry(t *testing.T) {
 	out := run("LaunchInstance", launchParams, `{"retry_token":"stable-test","capacity_retries":1}`)
 	if !out.OK || len(client.tokens) != 2 || client.tokens[0] != "stable-test" || client.tokens[0] != client.tokens[1] {
 		t.Fatalf("retry failed: %+v, tokens %v", out, client.tokens)
+	}
+}
+
+func TestReadRetriesTransient401(t *testing.T) {
+	client := &mockAuth{}
+	e := executor{getenv: func(string) string { return "" }, connect: func(string, common.ConfigurationProvider) (any, error) { return client, nil }}
+	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
+	if !out.OK || client.attempts != 3 {
+		t.Fatalf("read did not retry bounded transient 401: attempts=%d result=%+v", client.attempts, out)
 	}
 }
 
