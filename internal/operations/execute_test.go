@@ -18,6 +18,7 @@ import (
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
+	"github.com/oracle/oci-go-sdk/v65/monitoring"
 )
 
 type scriptedCompute struct {
@@ -186,5 +187,43 @@ func TestSDKSignsReadOnlyRequestFromProfile(t *testing.T) {
 	out := e.execute(context.Background(), true, false, false, "compute", "ListInstances", listParams, "{}")
 	if !out.OK || len(out.Data.([]any)) != 1 {
 		t.Fatalf("loopback SDK request failed: %+v, error %+v", out, out.Error)
+	}
+}
+
+func TestMonitoringUsesSeparateIngestionHost(t *testing.T) {
+	client := &monitoring.MonitoringClient{}
+	client.Host = "https://telemetry.us-chicago-1.oraclecloud.com"
+	alternate, ok := operationClient(client, "PostMetricData")
+	if !ok || alternate.(*monitoring.MonitoringClient).Host != "https://telemetry-ingestion.us-chicago-1.oraclecloud.com" {
+		t.Fatal("metric publish did not select the ingestion endpoint")
+	}
+	query, ok := operationClient(client, "SummarizeMetricsData")
+	if !ok || query != client || client.Host != "https://telemetry.us-chicago-1.oraclecloud.com" {
+		t.Fatal("query client endpoint changed")
+	}
+}
+
+func TestObservabilityPolicy(t *testing.T) {
+	e := executor{connect: func(string, common.ConfigurationProvider) (any, error) {
+		t.Fatal("dry or rejected operation must not create an SDK client")
+		return nil, nil
+	}}
+	metric := `{"PostMetricDataDetails":{"metricData":[]}}`
+	for _, test := range []struct{ service, op, params string }{
+		{"monitoring", "PostMetricData", metric},
+		{"notifications", "CreateTopic", `{"CreateTopicDetails":{"compartmentId":"fixture","name":"fixture"}}`},
+		{"notifications", "CreateSubscription", `{"CreateSubscriptionDetails":{"compartmentId":"fixture","topicId":"fixture","protocol":"SMS","endpoint":"fixture"}}`},
+	} {
+		blocked := e.execute(context.Background(), true, false, false, test.service, test.op, test.params, "{}")
+		if blocked.Error == nil || blocked.Error.Code != "mutation_opt_in_required" {
+			t.Fatalf("%s should require mutation opt-in: %+v", test.op, blocked.Error)
+		}
+		dry := e.execute(context.Background(), true, true, true, test.service, test.op, test.params, "{}")
+		if !dry.OK || !dry.DryRun {
+			t.Fatalf("%s failed dry validation: %+v", test.op, dry.Error)
+		}
+	}
+	if sample, ok := lookupOperation("monitoring", "SummarizeMetricsData"); !ok || !sample.readOnly {
+		t.Fatal("metric queries must be available for read-only calls")
 	}
 }

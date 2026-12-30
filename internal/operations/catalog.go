@@ -18,6 +18,8 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/oracle/oci-go-sdk/v65/limits"
+	"github.com/oracle/oci-go-sdk/v65/monitoring"
+	"github.com/oracle/oci-go-sdk/v65/ons"
 	"github.com/oracle/oci-go-sdk/v65/resourcescheduler"
 	"github.com/oracle/oci-go-sdk/v65/usageapi"
 )
@@ -65,6 +67,12 @@ type Definition struct {
 	New        ClientFactory
 	ClientType reflect.Type
 	Operations map[string]Operation
+}
+
+// Notifications splits topics and subscriptions across two SDK clients.
+type notificationClient struct {
+	ons.NotificationControlPlaneClient
+	ons.NotificationDataPlaneClient
 }
 
 func client(factory func(common.ConfigurationProvider) (any, error)) ClientFactory {
@@ -127,6 +135,28 @@ func Catalog() map[string]Definition {
 				return &c, e
 			}),
 			Operations: operations(read("RequestSummarizedUsages", "POST")),
+		},
+		"monitoring": {
+			Service: "monitoring", ClientType: reflect.TypeOf(&monitoring.MonitoringClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
+				c, e := monitoring.NewMonitoringClientWithConfigurationProvider(p)
+				return &c, e
+			}),
+			Operations: operations(read("SummarizeMetricsData", "POST"), read("ListMetrics", "POST"), read("GetAlarm", "GET"),
+				read("ListAlarms", "GET"), read("ListAlarmsStatus", "GET"), read("GetAlarmHistory", "GET"),
+				write("CreateAlarm", "POST"), write("PostMetricData", "POST")),
+		},
+		"notifications": {
+			Service: "notifications", ClientType: reflect.TypeOf(&notificationClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
+				control, err := ons.NewNotificationControlPlaneClientWithConfigurationProvider(p)
+				if err != nil {
+					return nil, err
+				}
+				data, err := ons.NewNotificationDataPlaneClientWithConfigurationProvider(p)
+				return &notificationClient{control, data}, err
+			}),
+			Operations: operations(read("ListTopics", "GET"), read("GetTopic", "GET"),
+				read("ListSubscriptions", "GET"), read("GetSubscription", "GET"),
+				write("CreateTopic", "POST"), write("CreateSubscription", "POST")),
 		},
 		"scheduler": {
 			Service: "scheduler", ClientType: reflect.TypeOf(&resourcescheduler.ScheduleClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
@@ -254,3 +284,19 @@ func read(name, method string) Operation {
 	return Operation{Name: name, HTTPMethod: method, ReadOnly: true, RetrySafe: true}
 }
 func write(name, method string) Operation { return Operation{Name: name, HTTPMethod: method} }
+
+// Metric ingestion uses another service hostname in the SDK-selected region
+// and realm. Leave the original client on telemetry for queries and waiters.
+func operationClient(client any, operation string) (any, bool) {
+	metrics, ok := client.(*monitoring.MonitoringClient)
+	if !ok || operation != "PostMetricData" {
+		return client, true
+	}
+	domain, ok := strings.CutPrefix(metrics.Host, "https://telemetry.")
+	if !ok || domain == "" {
+		return nil, false
+	}
+	ingestion := *metrics
+	ingestion.Host = "https://telemetry-ingestion." + domain
+	return &ingestion, true
+}

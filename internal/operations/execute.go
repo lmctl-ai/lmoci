@@ -186,6 +186,10 @@ type invocation struct {
 }
 
 func (i invocation) run(ctx context.Context, client any, opts settings) result {
+	client, ok := operationClient(client, i.operation)
+	if !ok {
+		return reject("oci_client_unavailable")
+	}
 	method := reflect.ValueOf(client).MethodByName(i.operation)
 	if m := i.request.FieldByName("RequestMetadata"); m.IsValid() {
 		policy := common.NoRetryPolicy()
