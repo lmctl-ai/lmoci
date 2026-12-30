@@ -369,6 +369,15 @@ func TestOuterDeadlineIsTimeout(t *testing.T) {
 	}
 }
 
+func TestExpiredOuterDeadlinePreserves401(t *testing.T) {
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	out := classifyError(ctx, mockServiceError{status: 401, code: "NotAuthenticated"}, true)
+	if out.Error == nil || out.Error.Code != "authentication_failed_after_retries" || out.Error.Status != 401 || out.Error.ProviderCode != "NotAuthenticated" {
+		t.Fatalf("expired auth retry lost OCI diagnosis: %+v", out.Error)
+	}
+}
+
 func TestLimitsIncreaseReadOnlyCatalog(t *testing.T) {
 	for _, operation := range []string{"ListLimitsIncreaseRequests", "GetLimitsIncreaseRequest", "ListLimitsIncreaseItemRequests", "GetLimitsIncreaseItemRequest"} {
 		spec, ok := lookupOperation("limitsincrease", operation)

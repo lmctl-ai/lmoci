@@ -316,6 +316,23 @@ func capacity(err error) bool {
 
 func classifyError(ctx context.Context, err error, retried bool) result {
 	var service common.ServiceError
+	// A 401 can arrive on the final retry at the same moment the outer
+	// deadline expires. Preserve the authentication diagnosis and OCI status
+	// instead of collapsing it into a generic timeout.
+	if errors.As(err, &service) && service.GetHTTPStatusCode() == 401 {
+		out := reject("authentication_failed")
+		if retried {
+			out.Error.Code = "authentication_failed_after_retries"
+		}
+		out.Error.Status = service.GetHTTPStatusCode()
+		if identifierPattern.MatchString(service.GetCode()) {
+			out.Error.ProviderCode = service.GetCode()
+		}
+		if identifierPattern.MatchString(service.GetOpcRequestID()) {
+			out.Error.RequestID = service.GetOpcRequestID()
+		}
+		return out
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return reject("request_timeout")
 	}
