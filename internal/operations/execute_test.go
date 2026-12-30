@@ -320,3 +320,15 @@ func TestBootVolumesIsAReadOnlyList(t *testing.T) {
 		t.Fatal("boot volumes must be visible to the read-only storage guard")
 	}
 }
+
+func TestLimitsIncreaseReadOnlyCatalog(t *testing.T) {
+	for _, operation := range []string{"ListLimitsIncreaseRequests", "GetLimitsIncreaseRequest", "ListLimitsIncreaseItemRequests", "GetLimitsIncreaseItemRequest"} {
+		spec, ok := lookupOperation("limitsincrease", operation)
+		if !ok || !spec.readOnly {
+			t.Fatalf("limitsincrease.%s must be a read-only SDK operation", operation)
+		}
+	}
+	if got, ok := RequestType("limitsincrease", "ListLimitsIncreaseItemRequests"); !ok || got.Name() != "ListLimitsIncreaseItemRequestsRequest" {
+		t.Fatalf("unexpected item request type: %v %v", got, ok)
+	}
+}

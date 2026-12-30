@@ -18,6 +18,7 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/core"
 	"github.com/oracle/oci-go-sdk/v65/identity"
 	"github.com/oracle/oci-go-sdk/v65/limits"
+	"github.com/oracle/oci-go-sdk/v65/limitsincrease"
 	"github.com/oracle/oci-go-sdk/v65/monitoring"
 	"github.com/oracle/oci-go-sdk/v65/ons"
 	"github.com/oracle/oci-go-sdk/v65/resourcescheduler"
@@ -128,6 +129,17 @@ func Catalog() map[string]Definition {
 				return &c, e
 			}),
 			Operations: operations(read("ListLimitValues", "GET"), read("ListServices", "GET"), read("ListLimitDefinitions", "GET"), read("GetResourceAvailability", "GET")),
+		},
+		"limitsincrease": {
+			Service: "limitsincrease", ClientType: reflect.TypeOf(&limitsincrease.LimitsIncreaseClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
+				c, e := limitsincrease.NewLimitsIncreaseClientWithConfigurationProvider(p)
+				return &c, e
+			}),
+			// API version 20251101. These operations are deliberately read-only.
+			Operations: operations(
+				read("ListLimitsIncreaseRequests", "GET"), read("GetLimitsIncreaseRequest", "GET"),
+				read("ListLimitsIncreaseItemRequests", "GET"), read("GetLimitsIncreaseItemRequest", "GET"),
+			),
 		},
 		"budgets": {
 			Service: "budgets", ClientType: reflect.TypeOf(&budget.BudgetClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
