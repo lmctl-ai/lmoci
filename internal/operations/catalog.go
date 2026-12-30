@@ -90,7 +90,7 @@ func Catalog() map[string]Definition {
 				return &c, e
 			}),
 			Operations: operations(
-				read("ListImages", "GET"), read("ListShapes", "GET"), read("ListInstances", "GET"), read("GetInstance", "GET"),
+				read("ListImages", "GET"), read("ListShapes", "GET"), read("ListInstances", "GET"), read("GetInstance", "GET"), read("ListVnicAttachments", "GET"), read("ListBootVolumeAttachments", "GET"),
 				read("CreateComputeCapacityReport", "POST"), write("LaunchInstance", "POST"), write("InstanceAction", "POST"), write("TerminateInstance", "DELETE"),
 			),
 		},
@@ -108,7 +108,7 @@ func Catalog() map[string]Definition {
 			}),
 			Operations: operations(
 				read("ListVcns", "GET"), read("GetVcn", "GET"), write("CreateVcn", "POST"), write("DeleteVcn", "DELETE"),
-				read("ListSubnets", "GET"), read("GetSubnet", "GET"), write("CreateSubnet", "POST"), write("DeleteSubnet", "DELETE"),
+				read("ListSubnets", "GET"), read("GetSubnet", "GET"), read("GetVnic", "GET"), write("CreateSubnet", "POST"), write("DeleteSubnet", "DELETE"),
 				read("ListInternetGateways", "GET"), read("GetInternetGateway", "GET"), read("ListServiceGateways", "GET"), read("GetServiceGateway", "GET"), write("CreateInternetGateway", "POST"), write("DeleteInternetGateway", "DELETE"),
 				read("ListNatGateways", "GET"), read("GetNatGateway", "GET"), write("CreateNatGateway", "POST"), write("DeleteNatGateway", "DELETE"),
 				read("ListRouteTables", "GET"), read("GetRouteTable", "GET"), write("CreateRouteTable", "POST"), write("UpdateRouteTable", "PUT"), write("DeleteRouteTable", "DELETE"),
