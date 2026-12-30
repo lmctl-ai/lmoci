@@ -3,9 +3,17 @@
 Documentation: [Quick reference](https://www.lmctl.com/tools/lmoci/) · [LLM skill](https://www.lmctl.com/tools/lmoci/skill.html) · [Guide](https://www.lmctl.com/tools/lmoci/guide.html) · [Reference](https://www.lmctl.com/tools/lmoci/reference.html)
 Script Oracle Cloud from lmscript: typed OCI SDK host, one native executable.
 
-Powered by the official Oracle Cloud Infrastructure (OCI) SDK for Java v3 (`com.oracle.oci.sdk:oci-java-sdk-*` v3.92.1) and the lmcode Java SDK (pinned by reviewed full commit SHA in `sdk.lock`), `lmoci` gives `lmscript` programs and CLI callers a typed, sandboxed OCI host with offline demo fixtures, local emulator support (`ocisim`), and guarded live execution.
+The Go executable serves the shared lmcloud schema for offline fixtures and ocisim. It also calls the official Oracle OCI Go SDK through a separate host schema for live OCI.
 
-## Quickstart
+```bash
+lmoci oci --lmcode-schema --json
+lmoci oci --live call identity ListRegions '{}'
+lmoci oci --dry-run call compute InstanceAction '{"InstanceId":"example","Action":"STOP"}'
+```
+
+See [OCI operations](durable-memory/oci-operations.md) for credentials, lmscript, pagination, waiters and live mutation settings.
+
+## Legacy Java quickstart
 
 Run any example offline with synthetic OCI fixtures (no Oracle Cloud tenancy or credentials required):
 
