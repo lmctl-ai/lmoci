@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"io"
+	"net/http"
 	"os"
 	"reflect"
 	"regexp"
@@ -22,6 +23,10 @@ import (
 
 const uploadPartSize int64 = 128 << 20
 const maxUploadSize int64 = 1 << 40
+const partTries = 4
+const partTimeout = 5 * time.Minute
+
+var partRetryDelay = 5 * time.Second // shorter in tests
 
 // This local operation is cataloged alongside the SDK methods. The binary
 // body comes only from file sections opened after the live mutation gate.
@@ -112,6 +117,15 @@ func hashFile(ctx context.Context, file *os.File, size int64, expected string) (
 func statusIs(err error, status int) bool {
 	var service common.ServiceError
 	return errors.As(err, &service) && service.GetHTTPStatusCode() == status
+}
+
+func partRetryable(err error) bool {
+	var service common.ServiceError
+	if !errors.As(err, &service) {
+		return true // no answer at all
+	}
+	status := service.GetHTTPStatusCode()
+	return status == 408 || status == 429 || status >= 500
 }
 
 // If a hard kill or a lost initiation reply left an unfinished upload, stop
@@ -230,18 +244,38 @@ func uploadFile(parent context.Context, rawClient any, input uploadFileRequest) 
 			out.Data = map[string]any{"uploadId": id, "abortFailed": true}
 		}
 	}()
+	// The SDK's own client ends every request after 60 s, body included; a part
+	// on a slow line needs longer. Each request here has its own deadline.
+	if h, ok := client.HTTPClient.(*http.Client); ok {
+		long := *h
+		long.Timeout = partTimeout
+		client.HTTPClient = &long
+	}
 	etags := make([]objectstorage.CommitMultipartUploadPartDetails, 0, len(parts))
 	for index, part := range parts {
 		// No SDK retries: the stream would be consumed. Each new section
 		// starts at its original offset without loading that section in RAM.
-		partCtx, done := context.WithTimeout(ctx, 5*time.Minute)
-		r, err := client.UploadPart(partCtx, objectstorage.UploadPartRequest{
-			NamespaceName: ns, BucketName: bucket, ObjectName: object, UploadId: id, UploadPartNum: common.Int(index + 1),
-			ContentLength: common.Int64(part.size), UploadPartBody: io.NopCloser(io.NewSectionReader(file, part.offset, part.size)),
-			OpcChecksumAlgorithm: objectstorage.UploadPartOpcChecksumAlgorithmSha256, OpcContentSha256: &part.sha256,
-			RequestMetadata: reqMeta,
-		})
-		done()
+		// A part is replaced when its number is sent again, so a lost or late
+		// answer costs this part only. A refusal (4xx but 408 and 429) is final.
+		var r objectstorage.UploadPartResponse
+		var err error
+		for try := 1; ; try++ {
+			partCtx, done := context.WithTimeout(ctx, partTimeout)
+			r, err = client.UploadPart(partCtx, objectstorage.UploadPartRequest{
+				NamespaceName: ns, BucketName: bucket, ObjectName: object, UploadId: id, UploadPartNum: common.Int(index + 1),
+				ContentLength: common.Int64(part.size), UploadPartBody: io.NopCloser(io.NewSectionReader(file, part.offset, part.size)),
+				OpcChecksumAlgorithm: objectstorage.UploadPartOpcChecksumAlgorithmSha256, OpcContentSha256: &part.sha256,
+				RequestMetadata: reqMeta,
+			})
+			done()
+			if err == nil || try == partTries || ctx.Err() != nil || !partRetryable(err) {
+				break
+			}
+			select {
+			case <-ctx.Done():
+			case <-time.After(time.Duration(try) * partRetryDelay):
+			}
+		}
 		if err != nil {
 			return classifyError(ctx, err, false)
 		}

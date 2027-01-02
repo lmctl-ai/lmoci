@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/oracle/oci-go-sdk/v65/common"
 	"github.com/oracle/oci-go-sdk/v65/core"
@@ -138,8 +139,20 @@ func TestObjectStorageGuards(t *testing.T) {
 }
 
 func TestObjectStorageUploadLoopback(t *testing.T) {
-	for _, bad := range []bool{false, true} {
-		t.Run(strconv.FormatBool(bad), func(t *testing.T) {
+	old := partRetryDelay
+	partRetryDelay = time.Millisecond
+	defer func() { partRetryDelay = old }()
+	for _, tc := range []struct {
+		name         string
+		bad          bool
+		failStatus   int // 0: the connection ends without an answer
+		fails, parts int
+	}{
+		{"good", false, 0, 0, 1}, {"wrong checksum", true, 0, 0, 1}, {"two lost answers", false, 0, 2, 3},
+		{"busy, then good", false, 503, 3, 4}, {"busy for good", true, 503, 9, 4}, {"refused", true, 403, 9, 1},
+	} {
+		bad := tc.bad
+		t.Run(tc.name, func(t *testing.T) {
 			content := []byte("fixture image bytes")
 			file := filepath.Join(t.TempDir(), "image.qcow2")
 			if err := os.WriteFile(file, content, 0600); err != nil {
@@ -172,6 +185,14 @@ func TestObjectStorageUploadLoopback(t *testing.T) {
 					if err != nil || n != int64(len(content)) || base64.StdEncoding.EncodeToString(sum.Sum(nil)) != want ||
 						r.Header.Get("opc-content-sha256") != want || r.URL.Query().Get("uploadId") != "fixture-upload" {
 						t.Error("wrong streamed body")
+					}
+					if parts <= tc.fails {
+						if tc.failStatus == 0 {
+							panic(http.ErrAbortHandler)
+						}
+						w.WriteHeader(tc.failStatus)
+						fmt.Fprint(w, `{"code":"Fixture","message":"fixture"}`)
+						return
 					}
 					if bad {
 						want = "bad"
@@ -206,11 +227,11 @@ func TestObjectStorageUploadLoopback(t *testing.T) {
 			p, _ := json.Marshal(map[string]any{"namespaceName": "fixture", "bucketName": "bucket", "objectName": "image", "filePath": file,
 				"sha256": hex.EncodeToString(actual[:]), "metadata": map[string]string{"ocivm-owner": "fixture"}})
 			got := e.execute(context.Background(), true, true, false, "objectstorage", "UploadFile", string(p), `{}`)
-			if started != 1 || parts != 1 || got.OK == bad {
+			if started != 1 || parts != tc.parts || got.OK == bad {
 				t.Fatalf("multipart outcome: %+v, error=%+v", got, got.Error)
 			}
 			if bad {
-				if got.Error.Code != "upload_part_checksum_mismatch" || aborted != 1 || commits != 0 {
+				if (tc.fails == 0 && got.Error.Code != "upload_part_checksum_mismatch") || aborted != 1 || commits != 0 {
 					t.Fatal("failed upload not aborted")
 				}
 			} else {
