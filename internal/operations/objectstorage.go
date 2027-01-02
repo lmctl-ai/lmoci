@@ -59,6 +59,16 @@ func validateStorageRequest(operation string, request reflect.Value) string {
 	return ""
 }
 
+// In this request body, unlike in headers, the SDK does not add the prefix, and
+// OCI refuses a key without it (400 InvalidMetadata).
+func wireMetadata(metadata map[string]string) map[string]string {
+	wire := make(map[string]string, len(metadata))
+	for key, value := range metadata {
+		wire["opc-meta-"+key] = value
+	}
+	return wire
+}
+
 func headData(r objectstorage.HeadObjectResponse) map[string]any {
 	meta := make(map[string]string, len(r.OpcMeta))
 	for k, v := range r.OpcMeta {
@@ -189,7 +199,7 @@ func uploadFile(parent context.Context, rawClient any, input uploadFileRequest) 
 	created, err := client.CreateMultipartUpload(createdCtx, objectstorage.CreateMultipartUploadRequest{
 		NamespaceName: ns, BucketName: bucket, IfNoneMatch: noExisting, RequestMetadata: reqMeta,
 		OpcChecksumAlgorithm: objectstorage.CreateMultipartUploadOpcChecksumAlgorithmSha256,
-		CreateMultipartUploadDetails: objectstorage.CreateMultipartUploadDetails{Object: object, Metadata: input.Metadata,
+		CreateMultipartUploadDetails: objectstorage.CreateMultipartUploadDetails{Object: object, Metadata: wireMetadata(input.Metadata),
 			ContentType: common.String("application/octet-stream")},
 	})
 	stop()

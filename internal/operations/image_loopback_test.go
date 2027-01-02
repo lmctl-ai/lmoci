@@ -159,8 +159,8 @@ func TestObjectStorageUploadLoopback(t *testing.T) {
 				case "POST /n/fixture/b/bucket/u":
 					started++
 					var d objectstorage.CreateMultipartUploadDetails
-					if json.NewDecoder(r.Body).Decode(&d) != nil || d.Metadata["multipart-sha256"] != digest ||
-						d.Metadata["ocivm-owner"] != "fixture" || r.Header.Get("if-none-match") != "*" {
+					if json.NewDecoder(r.Body).Decode(&d) != nil || d.Metadata["opc-meta-multipart-sha256"] != digest ||
+						len(d.Metadata) != 3 || d.Metadata["opc-meta-ocivm-owner"] != "fixture" || r.Header.Get("if-none-match") != "*" {
 						t.Error("wrong multipart creation")
 					}
 					fmt.Fprint(w, `{"uploadId":"fixture-upload"}`)
