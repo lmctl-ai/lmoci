@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 	"io"
 	"reflect"
 	"strings"
@@ -122,6 +123,25 @@ func unpack(response reflect.Value) result {
 		OK:       true,
 		NextPage: optionalString(response, "OpcNextPage"),
 		WorkID:   optionalString(response, "OpcWorkRequestId"),
+	}
+	switch r := response.Interface().(type) {
+	case objectstorage.HeadObjectResponse:
+		out.Data = headData(r)
+		return out
+	case objectstorage.ListObjectsResponse:
+		out.NextPage = optionalString(reflect.ValueOf(r.ListObjects), "NextStartWith")
+		objects, err := json.Marshal(r.Objects)
+		if err != nil || len(objects) > 16<<20 {
+			return reject("unsupported_response")
+		}
+		var items []any
+		decoder := json.NewDecoder(bytes.NewReader(objects))
+		decoder.UseNumber()
+		if decoder.Decode(&items) != nil {
+			return reject("unsupported_response")
+		}
+		out.Data = nonNil(items)
+		return out
 	}
 	for i := 0; i < response.NumField(); i++ {
 		if response.Type().Field(i).Tag.Get("presentIn") != "body" {

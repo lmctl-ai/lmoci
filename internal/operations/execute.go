@@ -78,6 +78,7 @@ var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,255}$`)
 var retryTokenPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{1,64}$`)
 
 func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, service, operation, params, options string) result {
+	service = strings.ToLower(strings.TrimSpace(service))
 	opts := settings{CapacityRetries: 2}
 	if len(params) > 2<<20 || len(options) > 2<<20 || !decodeOptions(options, &opts) ||
 		opts.CapacityRetries < 0 || opts.CapacityRetries > 5 || (opts.Wait != nil && opts.AllPages) {
@@ -91,11 +92,16 @@ func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, s
 	if err != nil {
 		return reject("invalid_params")
 	}
+	if service == "objectstorage" {
+		if code := validateStorageRequest(operation, request); code != "" {
+			return reject(code)
+		}
+	}
 	token := request.FieldByName("OpcRetryToken")
 	if opts.RetryToken != "" && (!token.IsValid() || !retryTokenPattern.MatchString(opts.RetryToken)) {
 		return reject("invalid_retry_token")
 	}
-	if opts.AllPages && (!op.readOnly || !request.FieldByName("Page").IsValid()) {
+	if opts.AllPages && (!op.readOnly || !pageField(operation, request).IsValid()) {
 		return reject("pagination_unsupported")
 	}
 	var waiter *invocation
@@ -136,6 +142,9 @@ func (e executor) execute(ctx context.Context, live, allowMutations, dry bool, s
 	client, err := e.connect(service, provider)
 	if err != nil {
 		return reject("oci_client_unavailable")
+	}
+	if service == "objectstorage" && operation == "UploadFile" {
+		return uploadFile(ctx, client, request.Interface().(uploadFileRequest))
 	}
 	// Bound each network attempt independently so a slow OCI endpoint cannot
 	// consume the whole retry budget. The outer deadline covers the complete
@@ -228,7 +237,7 @@ func (i *invocation) run(ctx context.Context, client any, opts settings) result 
 			return reject("pagination_invalid_cursor")
 		}
 		seen[out.NextPage] = true
-		cursor := i.request.FieldByName("Page")
+		cursor := pageField(i.operation, i.request)
 		if cursor.Kind() != reflect.Pointer || cursor.Type().Elem().Kind() != reflect.String ||
 			(!cursor.IsNil() && cursor.Elem().String() == out.NextPage) {
 			return reject("pagination_invalid_cursor")
@@ -236,6 +245,13 @@ func (i *invocation) run(ctx context.Context, client any, opts settings) result 
 		cursor.Set(reflect.ValueOf(&out.NextPage))
 	}
 	return reject("pagination_limit")
+}
+
+func pageField(operation string, request reflect.Value) reflect.Value {
+	if operation == "ListObjects" {
+		return request.FieldByName("Start")
+	}
+	return request.FieldByName("Page")
 }
 
 func nonNil(items []any) []any {

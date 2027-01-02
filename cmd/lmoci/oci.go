@@ -8,7 +8,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/lmctl-ai/lmcloud/hostkit/invoke"
 	lmcode "github.com/lmctl-ai/lmcode-go"
@@ -101,7 +103,9 @@ func runOCICommand(args []string, out io.Writer) int {
 	if len(args) > 4 {
 		options = args[4]
 	}
-	result := operations.Execute(context.Background(), os.Getenv, live, allow, dry, args[1], args[2], params, options)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	result := operations.Execute(ctx, os.Getenv, live, allow, dry, args[1], args[2], params, options)
 	fmt.Fprintln(out, result)
 	var status struct {
 		OK bool `json:"ok"`
@@ -135,6 +139,8 @@ func runOCILmcode(args []string, out io.Writer, live, allow, dry bool) int {
 	if err != nil {
 		return invoke.Failure("cli", err)
 	}
+	signalCtx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
 	reg := lmcode.NewRegistry()
 	if err := reg.Context("oci", "Cloud"); err != nil {
 		return invoke.Failure("app", lmcode.NewError(lmcode.APP_FAIL, err.Error()))
@@ -144,7 +150,7 @@ func runOCILmcode(args []string, out io.Writer, live, allow, dry bool) int {
 			return lmcode.None(), lmcode.NewHostError("oci.call: expected service, operation, params and options")
 		}
 		h := self.(*ociCallHost)
-		result := operations.Execute(context.Background(), os.Getenv, h.live, h.allowMutations, h.dry, values[0].Str, values[1].Str, values[2].Str, values[3].Str)
+		result := operations.Execute(signalCtx, os.Getenv, h.live, h.allowMutations, h.dry, values[0].Str, values[1].Str, values[2].Str, values[3].Str)
 		return lmcode.String(result), nil
 	}
 	if err := reg.Method("Cloud", "call", []string{"string", "string", "string", "string"}, "string", call, lmcode.Dry[lmcode.Method](call)); err != nil {

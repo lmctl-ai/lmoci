@@ -29,3 +29,39 @@ The top-level shared cloud host continues to provide offline and loopback modes.
 - [OCI Compute SDK methods and retry-token semantics](https://docs.oracle.com/en-us/iaas/tools/go/latest/core/index.html)
 
 The default read policy uses GET and HEAD verbs extracted from the pinned SDK's generated requests. Regenerate the verb table with `go generate ./internal/operations` when updating the SDK. Explicit policy entries protect notification callbacks and allow known read-only POST queries. Unrecognized verbs require mutation opt-in.
+
+### Private Object Storage and custom images
+
+The `objectstorage` service exposes namespace, private bucket create/get/list/delete,
+object head/list/delete, in-progress multipart listing, explicit abort, and one
+local-file operation. Bucket create defaults to `NoPublicAccess` and rejects
+public access settings. The host excludes operations that could publish a
+bucket or create a preauthenticated URL. `HeadObject` returns `etag`,
+`contentLength`, `metadata`, `multipartSha256`, `sha256` and `versionId`.
+`ListObjects` returns an array of objects; `all_pages` follows the OCI
+`nextStartWith` cursor.
+
+`UploadFile` takes `namespaceName`, `bucketName`, `objectName`, `filePath`,
+`sha256` (hex) and optional `metadata`. Its dry run validates the request
+without reading the file or authenticating. Live mode requires both standard
+mutation flags. It checks the local SHA-256 before uploading, requires a
+private bucket, and streams fixed file sections with per-part SHA-256
+validation. Commit requires a missing destination and verifies the server’s
+multipart SHA-256. It adds metadata keys `sha256` and `multipart-sha256`.
+[OCI multipart API and checksum headers](https://docs.oracle.com/en-us/iaas/tools/go/latest/objectstorage/index.html)
+
+The host aborts its own unfinished upload after part or commit errors and on
+graceful interruption. If the abort itself fails, the result includes the
+upload ID. For a hard kill or an unclear creation reply, re-read the exact
+object and list unfinished uploads in the same namespace and bucket with
+`ListMultipartUploads` and `all_pages`. UploadFile refuses a pending upload
+for the same object key. The list API lacks ownership metadata. Confirm the
+upload belongs to the operator's import, then call `AbortMultipartUpload`
+with the exact `namespaceName`, `bucketName`, `objectName` and `uploadId`
+using both mutation flags before retrying. A committed object has to be
+reconciled by its HEAD metadata and checksum before any retry.
+
+The compute operations `CreateImage`, `GetImage`, `DeleteImage`,
+`AddImageShapeCompatibilityEntry` and `ListImageShapeCompatibilityEntries`
+use the normal typed SDK dispatcher. Loopback tests cover the nested
+object-storage source and shape constraints.

@@ -22,6 +22,7 @@ import (
 	"github.com/oracle/oci-go-sdk/v65/limits"
 	"github.com/oracle/oci-go-sdk/v65/limitsincrease"
 	"github.com/oracle/oci-go-sdk/v65/monitoring"
+	"github.com/oracle/oci-go-sdk/v65/objectstorage"
 	"github.com/oracle/oci-go-sdk/v65/ons"
 	"github.com/oracle/oci-go-sdk/v65/resourcescheduler"
 	"github.com/oracle/oci-go-sdk/v65/usageapi"
@@ -86,6 +87,16 @@ func client(factory func(common.ConfigurationProvider) (any, error)) ClientFacto
 // annotate operations without changing another invocation's policy.
 func Catalog() map[string]Definition {
 	return map[string]Definition{
+		"objectstorage": {
+			Service: "objectstorage", ClientType: reflect.TypeOf(&objectstorage.ObjectStorageClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
+				c, e := objectstorage.NewObjectStorageClientWithConfigurationProvider(p)
+				return &c, e
+			}),
+			Operations: operations(read("GetNamespace", "GET"), read("GetBucket", "GET"),
+				read("ListBuckets", "GET"), read("HeadObject", "HEAD"), read("ListObjects", "GET"),
+				read("ListMultipartUploads", "GET"), write("CreateBucket", "POST"), write("DeleteBucket", "DELETE"),
+				write("DeleteObject", "DELETE"), write("AbortMultipartUpload", "DELETE"), write("UploadFile", "MULTIPART")),
+		},
 		"compute": {
 			Service: "compute", ClientType: reflect.TypeOf(&core.ComputeClient{}), New: client(func(p common.ConfigurationProvider) (any, error) {
 				c, e := core.NewComputeClientWithConfigurationProvider(p)
@@ -197,6 +208,17 @@ func RequestType(service, operation string) (reflect.Type, bool) {
 	d, ok := Catalog()[strings.ToLower(strings.TrimSpace(service))]
 	if !ok || d.ClientType == nil {
 		return nil, false
+	}
+	if d.Service == "objectstorage" {
+		// Prevent publishing buckets/objects through other SDK writes (e.g.
+		// UpdateBucket or CreatePreauthenticatedRequest). UploadFile owns the
+		// multipart protocol, so arbitrary binary input remains disabled.
+		if _, listed := d.Operations[operation]; !listed {
+			return nil, false
+		}
+		if operation == "UploadFile" {
+			return reflect.TypeFor[uploadFileRequest](), true
+		}
 	}
 	m, ok := d.ClientType.MethodByName(operation)
 	if !ok || (m.Type.NumIn() != 2 && m.Type.NumIn() != 3) || m.Type.NumOut() != 2 ||
